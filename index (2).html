@@ -1,0 +1,385 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>KotakCam – avatar VTuber skin 3.5D</title>
+<style>
+:root{--ink:#22163a;--panel:#fffdf7;--hot:#ff5d8f;--sky:#8fd3ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;font:600 14px "Trebuchet MS",sans-serif;color:var(--ink);background:var(--sky)}
+#bg,#bg>*,#stage{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+#stage{touch-action:none}
+.box{position:fixed;background:var(--panel);border:3px solid var(--ink);box-shadow:5px 5px 0 var(--ink);padding:10px}
+#top{top:12px;left:12px;max-width:calc(100% - 24px)}
+#side{top:80px;right:12px;width:220px;max-height:calc(100% - 180px);overflow:auto}
+#bar{bottom:calc(14px + env(safe-area-inset-bottom));left:12px;right:12px;display:flex;gap:8px;flex-wrap:wrap;justify-content:center}
+button,.file{font:inherit;color:var(--ink);background:#fff;border:2px solid var(--ink);padding:7px 10px;cursor:pointer}
+button.on{background:var(--hot)}
+:focus-visible{outline:3px solid #2b6cff}
+label{display:block;margin:8px 0}
+input[type=range]{width:100%}
+#cam{position:fixed;left:12px;bottom:96px;width:160px;transform:scaleX(-1);border:3px solid var(--ink);display:none}
+#msg{margin-top:4px;font-weight:400}
+body.nogui .box,body.nogui #cam{display:none!important}
+#editor{top:80px;left:12px;width:270px;max-height:calc(100% - 180px);overflow:auto;display:none}
+body.editing #editor{display:block}
+body.editing #side{display:none}
+#editor select,#editor button{margin:2px 0}
+#pix{display:block;max-width:100%;margin:8px auto;border:2px solid var(--ink);touch-action:none;cursor:crosshair;background:repeating-conic-gradient(#ddd 0 25%,#fff 0 50%) 0 0/16px 16px}
+@media(max-width:640px){#editor{top:auto;bottom:150px;right:12px;width:auto;max-height:45%}}
+@media(max-width:640px){#side{width:170px;max-height:45%}#cam{width:100px;bottom:160px}}
+</style>
+</head>
+<body>
+<div id="bg"></div>
+<canvas id="stage"></canvas>
+<video id="cam" playsinline muted></video>
+<div class="box" id="top">KotakCam<div id="msg">Tekan “Pasang skin saya” untuk memakai skin PNG-mu.</div></div>
+<div class="box" id="side">
+  <label class="file">Pilih skin, latar, atau pengaturan<input id="file" type="file" accept="image/*,video/*,.json" hidden></label>
+  <label><input type="checkbox" id="slim"> Lengan ramping (Alex)</label>
+  <label><input type="checkbox" id="mirror" checked> Mode cermin</label>
+  <label>Tebal lapisan 3D<input type="range" id="thick" min="0.1" max="1.2" step="0.05" value="0.55"></label>
+  <label>Posisi mata<input type="range" id="eye" min="1" max="7" value="4"></label>
+  <label>Posisi mulut<input type="range" id="mouth" min="3" max="7" value="6"></label>
+  <label>Warna latar <input type="color" id="color" value="#8fd3ff"></label>
+  <button id="green">Latar hijau</button> <button id="save">Simpan pengaturan</button>
+</div>
+<div class="box" id="editor">
+  <select id="ePart"></select>
+  <select id="eLayer"><option value="1">Lapisan luar 3D</option><option value="0">Lapisan dalam</option></select>
+  <select id="eFace"><option value="front">Depan</option><option value="back">Belakang</option><option value="right">Sisi kanan</option><option value="left">Sisi kiri</option><option value="top">Atas</option><option value="bottom">Bawah</option></select>
+  <canvas id="pix"></canvas>
+  <div id="tools"></div>
+  <label>Warna <input type="color" id="ink" value="#ff5d8f"></label>
+  <button id="bUndo">Urungkan</button> <button id="bReset">Reset skin</button> <button id="bPng">Unduh PNG</button>
+</div>
+<div class="box" id="bar">
+  <button style="background:var(--hot)" onclick="skinFile.click()">Pasang skin saya</button><input id="skinFile" type="file" accept="image/png" hidden>
+  <button id="bEdit">Edit skin</button>
+  <button id="bCam">Nyalakan webcam</button>
+  <button id="bCal">Kalibrasi</button>
+  <button id="bMic">Mikrofon</button>
+  <button id="bArm" class="on">Ikuti tangan</button>
+  <button id="bPrev">Lihat kamera</button>
+  <span id="poses"></span>
+  <button id="bRec">● Rekam (R)</button> <a id="dl" class="file" hidden>Unduh rekaman</a>
+  <button id="bHide">Sembunyikan (H)</button>
+</div>
+<script type="module">
+import * as THREE from "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js";
+const $=id=>document.getElementById(id), say=t=>$("msg").textContent=t;
+
+/* kanvas skin bawaan (karakter orisinal) */
+const skin=document.createElement("canvas"); skin.width=skin.height=64;
+const g=skin.getContext("2d",{willReadFrequently:true});
+const faces=(U,V,w,h,d)=>({top:[U+d,V,w,d],bottom:[U+d+w,V,w,d],right:[U,V+d,d,h],front:[U+d,V+d,w,h],left:[U+d+w,V+d,d,h],back:[U+2*d+w,V+d,w,h]});
+function fill(U,V,w,h,d,c){g.fillStyle=c;for(const r of Object.values(faces(U,V,w,h,d)))g.fillRect(...r)}
+const px=(x,y,w,h,c)=>{g.fillStyle=c;g.fillRect(x,y,w,h)};
+function defaultSkin(){
+  g.clearRect(0,0,64,64);
+  fill(0,0,8,8,8,"#f2bd96"); fill(16,16,8,12,4,"#ff8a3d");
+  for(const [u,v] of [[40,16],[32,48]]){fill(u,v,4,12,4,"#ff8a3d");px(u+0,v+13,16,3,"#f2bd96")}
+  for(const [u,v] of [[0,16],[16,48]]){fill(u,v,4,12,4,"#2f3a68");px(u,v+14,16,2,"#eee")}
+  px(9,12,2,1,"#fff");px(13,12,2,1,"#fff");px(10,12,1,1,"#4527a0");px(13,12,1,1,"#4527a0");px(11,14,2,1,"#b5655a");
+  /* lapisan luar: rambut dan jaket berlubang */
+  px(40,0,8,8,"#6b3fa0");px(32,8,32,2,"#6b3fa0");px(32,10,8,5,"#6b3fa0");px(48,10,16,6,"#6b3fa0");
+  for(const x of [40,41,43,46,47])px(x,10,1,1,"#8656c4");px(40,11,1,4,"#8656c4");px(47,11,1,4,"#8656c4");
+  fill(16,32,8,12,4,"#2bb3a3");g.clearRect(23,36,2,12);px(20,46,3,1,"#f5e663");px(25,46,3,1,"#f5e663");
+  for(const [u,v] of [[40,32],[48,48]]){fill(u,v,4,12,4,"#2bb3a3");g.clearRect(u,v+13,16,3)}
+}
+
+const renderer=new THREE.WebGLRenderer({canvas:$("stage"),antialias:true,alpha:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene(), view=new THREE.PerspectiveCamera(30,1,1,500);
+scene.add(new THREE.HemisphereLight(0xffffff,0x887799,2.2));
+const sun=new THREE.DirectionalLight(0xffffff,1.2);sun.position.set(12,20,30);scene.add(sun);
+const cube=new THREE.BoxGeometry(1,1,1), mat=new THREE.MeshLambertMaterial();
+const V=(x,y,z)=>new THREE.Vector3(x,y,z);
+
+/* satu kotak per piksel; lapisan luar ditebalkan, piksel transparan jadi lubang */
+function layer(data,uv,w,h,d,t,outer,seg){
+  const F=faces(...uv,w,h,d), list=[];
+  const def={front:[[-w/2,h/2,d/2],[1,0,0],[0,-1,0],[0,0,1],1,1],back:[[w/2,h/2,-d/2],[-1,0,0],[0,-1,0],[0,0,-1],1,1],
+    right:[[-w/2,h/2,-d/2],[0,0,1],[0,-1,0],[-1,0,0],0,1],left:[[w/2,h/2,d/2],[0,0,-1],[0,-1,0],[1,0,0],0,1],
+    top:[[-w/2,h/2,-d/2],[1,0,0],[0,0,1],[0,1,0],0,0],bottom:[[-w/2,-h/2,-d/2],[1,0,0],[0,0,1],[0,-1,0],0,0]};
+  for(const k in def){
+    const [o,u,v,n,eu,ev]=def[k],[sx,sy,fw,fh]=F[k];
+    for(let j=0;j<fh;j++)for(let i=0;i<fw;i++){
+      if(seg!=null&&(k=="top"?seg:k=="bottom"?!seg:(j<fh/2)==!!seg))continue; /* 0 = lengan atas, 1 = lengan bawah */
+      const p=((sy+j)*64+sx+i)*4; if(data[p+3]<10)continue;
+      let a=i+.5,b=j+.5,su=1,sv=1;
+      if(outer){
+        if(eu&&i==0){a-=t/2;su+=t} if(eu&&i==fw-1){a+=t/2;su+=t}
+        if(ev&&j==0){b-=t/2;sv+=t} if(ev&&j==fh-1){b+=t/2;sv+=t}
+      }
+      const pos=V(...o).addScaledVector(V(...u),a).addScaledVector(V(...v),b).addScaledVector(V(...n),outer?t/2:-t/2);
+      const size=V(...[0,1,2].map(q=>Math.abs(u[q])*su+Math.abs(v[q])*sv+Math.abs(n[q])*t));
+      list.push([pos,size,data.slice(p,p+3)]);
+    }
+  }
+  const m=new THREE.InstancedMesh(cube,mat,list.length), M=new THREE.Matrix4(), c=new THREE.Color(), q=new THREE.Quaternion();
+  list.forEach(([pos,size,rgb],i)=>{m.setMatrixAt(i,M.compose(pos,q,size));m.setColorAt(i,c.setRGB(rgb[0]/255,rgb[1]/255,rgb[2]/255,THREE.SRGBColorSpace))});
+  m.frustumCulled=false; return m;
+}
+
+const root=new THREE.Group(); scene.add(root);
+let P={}, lids=[], lip;
+const group=(parent,x,y,z=0)=>{const o=new THREE.Group();o.position.set(x,y,z);parent.add(o);return o};
+function build(){
+  const old=P; root.traverse(o=>{if(o.isInstancedMesh)o.dispose();else if(o.isMesh)o.material.dispose()}); root.clear();
+  const data=g.getImageData(0,0,64,64).data, t=+$("thick").value, aw=$("slim").checked?3:4;
+  const part=(parent,w,h,d,base,over,y=0,th=t)=>{
+    const o=group(parent,0,y);o.add(layer(data,base,w,h,d,.05,false),layer(data,over,w,h,d,th,true));return o};
+  const torso=group(root,0,-4);
+  part(torso,8,12,4,[16,16],[16,32],6,t*.6);
+  const head=group(torso,0,12); part(head,8,8,8,[0,0],[32,0],4); head.rotation.order="YXZ";
+  const arm=(s,b,o)=>{
+    const a=group(torso,s*(4+aw/2),10), fore=group(a,0,-4);
+    const half=(parent,y,seg)=>group(parent,0,y).add(layer(data,b,aw,12,4,.05,false,seg),layer(data,o,aw,12,4,t*.55,true,seg));
+    half(a,-4,0); half(fore,0,1);
+    let p=((o[1]+10)*64+o[0]+5)*4; if(data[p+3]<10)p=((b[1]+10)*64+b[0]+5)*4;
+    const joint=new THREE.Mesh(cube,new THREE.MeshLambertMaterial({color:new THREE.Color().setRGB(data[p]/255,data[p+1]/255,data[p+2]/255,THREE.SRGBColorSpace)}));
+    joint.scale.set(aw-.2,3,3.8); joint.position.y=-4; a.add(joint);
+    a.userData={fore,joint}; return a};
+  const leg=(s,b,o)=>{const l=group(root,s*2,-4);part(l,4,12,4,b,o,-6,t*.5);return l};
+  P={torso,head,ra:arm(-1,[40,16],[40,32]),la:arm(1,[32,48],[48,48]),rl:leg(-1,[0,16],[0,32]),ll:leg(1,[16,48],[0,48])};
+  for(const k in old)P[k].rotation.copy(old[k].rotation);
+  /* kelopak mata dan mulut */
+  const ey=+$("eye").value, my=+$("mouth").value;
+  const front=(x,y)=>4+(data[((8+y)*64+40+x)*4+3]>10?t:0)+.08;
+  const flat=(rgb,x,y,z)=>{const m=new THREE.Mesh(cube,new THREE.MeshLambertMaterial({color:rgb}));m.position.set(x,y,z);head.add(m);return m};
+  const p=((8+ey)*64+11)*4, skinColor=new THREE.Color().setRGB(data[p]/255,data[p+1]/255,data[p+2]/255,THREE.SRGBColorSpace);
+  lids=[-2,2].map(x=>flat(skinColor,x,7.5-ey,front(x+3,ey)));
+  lip=flat(0x4a1520,0,7.5-my,front(3,my)+.02);
+}
+
+/* muat berkas: skin, latar, atau pengaturan */
+const ids=["slim","mirror","thick","eye","mouth","color"];
+let zoom=85, spin=.25;
+function background(el){$("bg").replaceChildren(...(el?[el]:[]));document.body.style.background=$("color").value}
+function load(f,asSkin){
+  if(!f)return;
+  if(f.name.endsWith(".json")) return f.text().then(s=>{const o=JSON.parse(s);ids.forEach(i=>{if(i in o)$(i)[$(i).type=="checkbox"?"checked":"value"]=o[i]});zoom=+o.zoom||zoom;spin=+o.spin||0;background();build();say("Pengaturan dimuat.")}).catch(()=>say("File pengaturan tidak bisa dibaca."));
+  const url=URL.createObjectURL(f);
+  if(f.type.startsWith("video")){const v=document.createElement("video");Object.assign(v,{src:url,autoplay:true,loop:true,muted:true,playsInline:true});return background(v)}
+  const im=new Image();
+  im.onload=()=>{
+    const w=im.width,h=im.height,ok=(w==64||w==128)&&(h==w||h*2==w);
+    if(!ok){
+      if(asSkin)return say(`Ukuran ${w}×${h} bukan format skin. Pakai PNG 64×64, 64×32, atau 128×128.`);
+      background(im);return say("Gambar dipakai sebagai latar.");
+    }
+    snapshot();g.clearRect(0,0,64,64);g.imageSmoothingEnabled=false;g.drawImage(im,0,0,64,h*64/w);
+    if(h*2==w){
+      if(g.getImageData(40,8,8,8).data.every((v,n)=>n%4!=3||v>9))g.clearRect(32,0,32,16);
+      g.drawImage(skin,0,16,16,16,16,48,16,16);g.drawImage(skin,40,16,16,16,32,48,16,16);
+    }
+    autoSlim();changed();
+    say("Skin kamu terpasang. Geser posisi mata dan mulut kalau belum pas."+(w==128?" Skin 128×128 diperkecil, jadi detailnya berkurang.":""));
+  };
+  im.onerror=()=>say("Gambar tidak bisa dibuka.");im.src=url;
+}
+function autoSlim(){$("slim").checked=g.getImageData(54,20,1,1).data[3]<10&&g.getImageData(44,20,1,1).data[3]>9}
+$("skinFile").onchange=e=>{load(e.target.files[0],true);e.target.value=""};
+$("file").onchange=e=>{load(e.target.files[0]);e.target.value=""};
+addEventListener("dragover",e=>e.preventDefault());
+addEventListener("drop",e=>{e.preventDefault();load(e.dataTransfer.files[0])});
+["slim","thick","eye","mouth"].forEach(i=>$(i).onchange=build);
+$("color").oninput=()=>background();
+$("green").onclick=()=>{$("color").value="#00ff00";background()};
+$("save").onclick=()=>{
+  const o={zoom,spin};ids.forEach(i=>o[i]=$(i)[$(i).type=="checkbox"?"checked":"value"]);
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(o)],{type:"application/json"}));a.download="kotakcam.json";a.click();
+};
+
+/* pose */
+let pose="Santai";
+for(const n of ["Santai","Lambai","Hore","Tunjuk","Duduk"]){
+  const b=document.createElement("button");b.textContent=n;b.className=n==pose?"on":"";
+  b.onclick=()=>{pose=n;for(const c of $("poses").children)c.className=c==b?"on":""};$("poses").append(b," ");
+}
+const hide=()=>document.body.classList.toggle("nogui");
+$("bHide").onclick=hide;
+addEventListener("keydown",e=>{if(e.key.toLowerCase()=="h")hide()});
+$("stage").ondblclick=()=>document.body.classList.remove("nogui");
+let drag=null;
+$("stage").onpointerdown=e=>drag=e.clientX;
+addEventListener("pointerup",()=>drag=null);
+let mx=0,myy=0;
+addEventListener("pointermove",e=>{mx=e.clientX/innerWidth-.5;myy=e.clientY/innerHeight-.5;if(drag!==null){spin+=(e.clientX-drag)*.01;drag=e.clientX}});
+$("stage").onwheel=e=>zoom=Math.min(160,Math.max(40,zoom+e.deltaY*.05));
+
+/* pelacakan wajah */
+let tracker, camOn=false, seen=false, raw={x:0,y:0,z:0}, zero={x:0,y:0,z:0}, blink=[0,0], jaw=0, last=-1;
+$("bCam").onclick=async()=>{
+  if(camOn)return;
+  try{
+    say("Meminta izin kamera…");
+    $("cam").srcObject=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480}});
+    await $("cam").play();
+    say("Memuat pelacak wajah…");
+    const mp=await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs");
+    const files=await mp.FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm");
+    tracker=await mp.FaceLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task"},runningMode:"VIDEO",outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true});
+    camOn=true;$("bCam").className="on";say("Memuat pelacak tangan…");
+    try{
+      handPose=await mp.PoseLandmarker.createFromOptions(files,{baseOptions:{modelAssetPath:"https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"},runningMode:"VIDEO"});
+      say("Webcam aktif. Tekan Kalibrasi, lalu mundur sedikit supaya tanganmu terlihat.");
+    }catch{say("Pelacak wajah aktif, tapi pelacak tangan gagal dimuat.")}
+  }catch(e){say("Webcam gagal: "+e.message+". Buka lewat https atau localhost dan izinkan kamera.")}
+};
+$("bCal").onclick=()=>{zero={...raw};say("Posisi netral disimpan.")};
+$("bPrev").onclick=()=>{const c=$("cam");c.style.display=c.style.display=="block"?"none":"block"};
+let analyser, buf, stream, audio;
+$("bMic").onclick=async()=>{
+  if(analyser){stream.getTracks().forEach(t=>t.stop());audio.close();analyser=null;$("bMic").className="";return}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    audio=new AudioContext();analyser=audio.createAnalyser();audio.createMediaStreamSource(stream).connect(analyser);
+    buf=new Float32Array(analyser.fftSize);$("bMic").className="on";
+  }catch{say("Mikrofon tidak bisa dipakai. Cek izin di browser.")}
+};
+let handPose, armOn=true, armDir={}, armTick=0;
+const ARM_DOWN=new THREE.Vector3(0,-1,0), armQ=new THREE.Quaternion();
+$("bArm").onclick=()=>{armOn=!armOn;$("bArm").className=armOn?"on":"";armDir={}};
+function trackArms(){
+  if(!handPose||!armOn||(armTick++&1))return;
+  const res=handPose.detectForVideo($("cam"),performance.now()), w=res.worldLandmarks?.[0], p=res.landmarks?.[0], mir=$("mirror").checked;
+  armDir={}; if(!w)return;
+  const inView=i=>(w[i].visibility??1)>.5&&p[i].x>0&&p[i].x<1&&p[i].y>0&&p[i].y<1;
+  for(const [sh,el,wr,key] of [[11,13,15,mir?"ra":"la"],[12,14,16,mir?"la":"ra"]]){
+    const hand=inView(wr); if(!hand&&!inView(el))continue;
+    const dir=(a,b)=>{
+      const d=new THREE.Vector3((w[b].x-w[a].x)*(mir?-1:1),w[a].y-w[b].y,w[a].z-w[b].z).normalize();
+      if(d.x*(key=="ra"?-1:1)<0){d.z=Math.max(d.z,.4);d.normalize()} /* jangan tembus badan */
+      return d};
+    const up=dir(sh,el); armDir[key]=[up,hand?dir(el,wr):up];
+  }
+}
+function track(){
+  if(!camOn||$("cam").currentTime==last)return;
+  last=$("cam").currentTime;
+  trackArms();
+  const r=tracker.detectForVideo($("cam"),performance.now()), m=r.facialTransformationMatrixes?.[0];
+  seen=!!m; if(!m)return;
+  const e=new THREE.Euler().setFromRotationMatrix(new THREE.Matrix4().fromArray(m.data),"YXZ");
+  raw={x:e.x,y:e.y,z:e.z};
+  const s=Object.fromEntries(r.faceBlendshapes[0].categories.map(c=>[c.categoryName,c.score]));
+  blink=[s.eyeBlinkLeft,s.eyeBlinkRight];jaw=s.jawOpen;
+}
+
+/* rekam: latar + karakter digabung di kanvas terpisah, tombol tidak ikut terekam */
+let rec, recStart=0, recURL;
+const recCv=document.createElement("canvas"), rx=recCv.getContext("2d");
+function recCover(el,w,h){const W=recCv.width,H=recCv.height,k=Math.max(W/w,H/h);rx.drawImage(el,(W-w*k)/2,(H-h*k)/2,w*k,h*k)}
+function recDraw(){
+  if(!rec)return;
+  rx.fillStyle=$("color").value;rx.fillRect(0,0,recCv.width,recCv.height);
+  const m=$("bg").firstChild, w=m&&(m.videoWidth||m.naturalWidth);
+  if(w)recCover(m,w,m.videoHeight||m.naturalHeight);
+  recCover(renderer.domElement,renderer.domElement.width,renderer.domElement.height);
+  const n=Math.floor((performance.now()-recStart)/1000);
+  $("bRec").textContent=`■ Stop ${Math.floor(n/60)}:${String(n%60).padStart(2,"0")}`;
+}
+function toggleRec(){
+  if(rec){rec.stop();rec=null;$("bRec").textContent="● Rekam (R)";$("bRec").className="";return}
+  if(!window.MediaRecorder||!recCv.captureStream)return say("Browser ini tidak mendukung perekaman.");
+  const c=renderer.domElement,k=Math.min(1,1920/Math.max(c.width,c.height));
+  recCv.width=Math.floor(c.width*k/2)*2;recCv.height=Math.floor(c.height*k/2)*2;
+  try{
+    const out=recCv.captureStream(30);
+    if(analyser)out.addTrack(stream.getAudioTracks()[0].clone());
+    const type=["video/mp4;codecs=avc1,mp4a.40.2","video/webm;codecs=vp9,opus","video/webm","video/mp4"].find(t=>MediaRecorder.isTypeSupported(t));
+    const mr=new MediaRecorder(out,{mimeType:type,videoBitsPerSecond:8e6}), chunks=[];
+    mr.ondataavailable=e=>chunks.push(e.data);
+    mr.onstop=()=>{
+      out.getTracks().forEach(t=>t.stop());URL.revokeObjectURL(recURL);
+      recURL=URL.createObjectURL(new Blob(chunks,{type:mr.mimeType}));
+      const a=$("dl");a.href=recURL;a.download="kotakcam-"+Date.now()+(mr.mimeType.includes("mp4")?".mp4":".webm");a.hidden=false;
+      say("Rekaman selesai. Tekan “Unduh rekaman”.");
+    };
+    mr.start(1000);rec=mr;recStart=performance.now();
+    $("bRec").className="on";say(analyser?"Merekam dengan suara…":"Merekam tanpa suara (Mikrofon mati).");
+  }catch(e){say("Gagal merekam: "+e.message)}
+}
+$("bRec").onclick=toggleRec;
+addEventListener("keydown",e=>{if(e.key.toLowerCase()=="r"&&!e.ctrlKey&&!e.metaKey&&!e.repeat)toggleRec()});
+const lerp=(o,k,v)=>o[k]+=(v-o[k])*.25;
+function frame(ms){
+  const t=ms/1000; if(dirty){dirty=false;build()} track();
+  const mir=$("mirror").checked, s=mir?-1:1;
+  const h=seen?{x:raw.x-zero.x,y:(raw.y-zero.y)*s,z:(raw.z-zero.z)*s}:{x:myy*.5,y:mx*.8,z:0};
+  for(const k of ["x","y","z"])lerp(P.head.rotation,k,h[k]);
+  lerp(P.torso.rotation,"y",h.y*.25);lerp(P.torso.rotation,"z",h.z*.3);
+  const sway=Math.sin(t*1.6)*.04;
+  const A={Santai:[0,-.05-sway,0,.05+sway,0],Lambai:[0,-1.7,0,.08,0],Hore:[0,-2.7-sway,0,2.7+sway,0],Tunjuk:[-1.55,0,0,.08,0],Duduk:[-.4,-.1,-.4,.1,-1.5]}[pose];
+  const F={Santai:[-.15,0,-.15,0],Lambai:[0,-1.2+Math.sin(t*7)*.5,-.15,0],Hore:[-.3,0,-.3,0],Tunjuk:[0,0,-.15,0],Duduk:[-.7,0,-.7,0]}[pose];
+  for(const [key,x,z,fx,fz] of [["ra",A[0],A[1],F[0],F[1]],["la",A[2],A[3],F[2],F[3]]]){
+    const a=P[key], {fore,joint}=a.userData, d=armDir[key];
+    if(d)armQ.setFromUnitVectors(ARM_DOWN,d[0]);else armQ.setFromEuler(new THREE.Euler(x,0,z));
+    a.quaternion.slerp(armQ,.3);
+    if(d)armQ.setFromUnitVectors(ARM_DOWN,d[1].clone().applyQuaternion(a.quaternion.clone().invert()));else armQ.setFromEuler(new THREE.Euler(fx,0,fz));
+    fore.quaternion.slerp(armQ,.3); joint.quaternion.identity().slerp(fore.quaternion,.5);
+  }
+  lerp(P.rl.rotation,"x",A[4]);lerp(P.ll.rotation,"x",A[4]);
+  /* kedip dan mulut */
+  const auto=t%4<.12?1:0;
+  lids.forEach((l,i)=>{const side=mir?i:1-i, b=seen?blink[side]:auto;l.visible=b>.45;l.scale.set(2.05,1.05,.1)});
+  let open=seen?jaw*1.6:0;
+  if(analyser){analyser.getFloatTimeDomainData(buf);open=Math.max(open,Math.sqrt(buf.reduce((a,v)=>a+v*v,0)/buf.length)*9)}
+  open=Math.min(open,1);lip.visible=open>.08;lip.scale.set(2,.3+open*1.5,.1);
+  root.rotation.y=spin;
+  const w=innerWidth,H=innerHeight;
+  if(renderer.domElement.width!=Math.floor(w*renderer.getPixelRatio())||renderer.domElement.height!=Math.floor(H*renderer.getPixelRatio())){renderer.setSize(w,H,false);view.aspect=w/H;view.updateProjectionMatrix()}
+  const off=w<640&&document.body.classList.contains("editing")?-13:0;
+  view.position.set(0,4+off,zoom*Math.max(1,.7/view.aspect));view.lookAt(0,2+off,0);
+  renderer.render(scene,view);recDraw();
+}
+/* editor skin */
+var dirty=false;
+const PARTS={"Kepala":[8,8,8,[0,0],[32,0]],"Badan":[8,12,4,[16,16],[16,32]],"Tangan kanan":[4,12,4,[40,16],[40,32]],"Tangan kiri":[4,12,4,[32,48],[48,48]],"Kaki kanan":[4,12,4,[0,16],[0,32]],"Kaki kiri":[4,12,4,[16,48],[0,48]]};
+for(const n in PARTS)$("ePart").add(new Option(n));
+let tool="Kuas"; const history=[];
+function rect(){
+  const n=$("ePart").value,[w,h,d,base,over]=PARTS[n];
+  return faces(...($("eLayer").value=="1"?over:base),n.startsWith("Tangan")&&$("slim").checked?3:w,h,d)[$("eFace").value];
+}
+function draw(){
+  const [x,y,w,h]=rect(),c=$("pix"),q=c.getContext("2d");
+  c.width=w*20;c.height=h*20;q.imageSmoothingEnabled=false;
+  q.drawImage(skin,x,y,w,h,0,0,c.width,c.height);
+  q.strokeStyle="#0003";for(let i=0;i<w;i++)for(let j=0;j<h;j++)q.strokeRect(i*20,j*20,20,20);
+}
+function changed(){dirty=true;draw();try{localStorage.setItem("skin",skin.toDataURL())}catch{}}
+const snapshot=()=>{history.push(g.getImageData(0,0,64,64));if(history.length>40)history.shift()};
+function paint(e){
+  const [x,y,w,h]=rect(),c=$("pix");
+  const i=Math.floor(e.offsetX/c.clientWidth*w),j=Math.floor(e.offsetY/c.clientHeight*h);
+  if(i<0||j<0||i>=w||j>=h)return;
+  if(tool=="Pipet"){const p=g.getImageData(x+i,y+j,1,1).data;if(p[3])$("ink").value="#"+[0,1,2].map(k=>p[k].toString(16).padStart(2,"0")).join("");return}
+  const area=tool=="Isi sisi"?[x,y,w,h]:[x+i,y+j,1,1];
+  g.clearRect(...area);
+  if(tool!="Hapus"){g.fillStyle=$("ink").value;g.fillRect(...area)}
+  changed();
+}
+$("pix").onpointerdown=e=>{if(tool!="Pipet")snapshot();$("pix").setPointerCapture(e.pointerId);paint(e)};
+$("pix").onpointermove=e=>{if(e.buttons)paint(e)};
+for(const n of ["Kuas","Hapus","Pipet","Isi sisi"]){
+  const b=document.createElement("button");b.textContent=n;b.className=n==tool?"on":"";
+  b.onclick=()=>{tool=n;for(const c of $("tools").children)c.className=c==b?"on":""};$("tools").append(b," ");
+}
+["ePart","eLayer","eFace"].forEach(i=>$(i).onchange=draw);
+$("slim").addEventListener("change",draw);
+$("bEdit").onclick=()=>{$("bEdit").className=document.body.classList.toggle("editing")?"on":"";draw()};
+$("bUndo").onclick=()=>{const s=history.pop();if(s){g.putImageData(s,0,0);changed()}};
+$("bReset").onclick=()=>{snapshot();defaultSkin();changed()};
+$("bPng").onclick=()=>{const a=document.createElement("a");a.href=skin.toDataURL();a.download="skin.png";a.click()};
+
+defaultSkin();
+try{const s=localStorage.getItem("skin");if(s){const im=new Image();im.onload=()=>{g.clearRect(0,0,64,64);g.drawImage(im,0,0);autoSlim();changed()};im.src=s}}catch{}
+build();renderer.setAnimationLoop(frame);
+</script>
+</body>
+</html>
